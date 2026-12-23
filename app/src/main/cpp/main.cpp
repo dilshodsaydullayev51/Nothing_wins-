@@ -1,24 +1,19 @@
 #include "fva_fft.h"
 
+#include <jni.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
+#include <new>
 #include <vector>
 
 namespace fva {
-
-struct FrameBuffer {
-    int width = 1280;
-    int height = 720;
-    std::vector<uint32_t> pixels; // 0xAABBGGRR yoki 0xRRGGBBAA formatida (pastda RGBA tartibida yoziladi)
-};
 
 struct VisualizerStyle {
     uint8_t bgR = 14, bgG = 16, bgB = 24;
     uint8_t barR = 0, barG = 210, barB = 255;
     uint8_t waveR = 255, waveG = 94, waveB = 126;
-    float smoothing = 0.65f; // 0.0..0.95 oralig'ida ustunlarning silliq tushishi
+    float smoothing = 0.65f;
 };
 
 class FrameRenderer {
@@ -33,10 +28,8 @@ public:
 
     int width() const { return width_; }
     int height() const { return height_; }
+    size_t rgbaSizeBytes() const { return rgba_.size(); }
 
-    // rawBars: fva::FftAnalyzer::computeBars(...) qaytargan [0.0, 1.0] qiymatlar
-    // pcmSamples: WAV 16-bit PCM namunalar (mono yoki interleaved stereo)
-    // centerFrameIndex: shu kadrga mos audio markaziy namunasi
     const uint8_t* renderFrame(
         const std::vector<float>& rawBars,
         const int16_t* pcmSamples,
@@ -82,7 +75,6 @@ private:
         }
     }
 
-    // Ikki nuqta orasida qalinligi bilan chiziq chizish (to'lqin chizig'i uzilmasligi uchun)
     void drawThickLine(float x0, float y0, float x1, float y1, int thickness, uint8_t r, uint8_t g, uint8_t b) {
         const float dx = x1 - x0;
         const float dy = y1 - y0;
@@ -99,7 +91,6 @@ private:
 
     void clearBackground() {
         for (int y = 0; y < height_; ++y) {
-            // Yuqoridan pastga biroz gradatsiya
             const float v = static_cast<float>(y) / static_cast<float>(std::max(1, height_ - 1));
             const uint8_t r = static_cast<uint8_t>(std::clamp(style_.bgR * (1.0f - 0.25f * v), 0.0f, 255.0f));
             const uint8_t g = static_cast<uint8_t>(std::clamp(style_.bgG * (1.0f - 0.25f * v), 0.0f, 255.0f));
@@ -117,9 +108,9 @@ private:
         for (size_t i = 0; i < count; ++i) {
             const float target = (i < rawBars.size()) ? std::clamp(rawBars[i], 0.0f, 1.0f) : 0.0f;
             if (target >= smoothedBars_[i]) {
-                smoothedBars_[i] = target; // Yuqoriga tez ko'tariladi
+                smoothedBars_[i] = target;
             } else {
-                smoothedBars_[i] = alpha * smoothedBars_[i] + (1.0f - alpha) * target; // Pastga silliq tushadi
+                smoothedBars_[i] = alpha * smoothedBars_[i] + (1.0f - alpha) * target;
             }
         }
     }
@@ -132,8 +123,6 @@ private:
 
         const int marginX = std::max(16, width_ / 20);
         const int usableW = std::max(1, width_ - 2 * marginX);
-
-        // Spektr ustunlari ekranning pastki qismida (masalan, 15%..72% balandlik oralig'ida)
         const int baseY = static_cast<int>(height_ * 0.72f);
         const int maxBarH = std::max(20, static_cast<int>(height_ * 0.50f));
 
@@ -149,7 +138,6 @@ private:
             const int y0 = baseY - barH;
             const int y1 = baseY;
 
-            // Balandlikka qarab rangni biroz o'zgartirish
             const uint8_t r = static_cast<uint8_t>(std::min(255.0f, style_.barR + val * 90.0f));
             const uint8_t g = static_cast<uint8_t>(std::clamp(style_.barG - val * 40.0f, 0.0f, 255.0f));
             const uint8_t b = style_.barB;
@@ -166,8 +154,6 @@ private:
     ) {
         const int marginX = std::max(16, width_ / 20);
         const int usableW = std::max(2, width_ - 2 * marginX);
-
-        // To'lqin chizig'i ekranning yuqori qismida (masalan, 22% balandlik markazida)
         const int centerY = static_cast<int>(height_ * 0.22f);
         const float ampScale = static_cast<float>(std::max(12, static_cast<int>(height_ * 0.11f)));
 
@@ -191,9 +177,7 @@ private:
             return;
         }
 
-        // Har piksel ustuni uchun bitta nuqta (ko'rsatiladigan oyna: ~1024 frame)
         const size_t spanFrames = std::min<size_t>(totalFrames, 1024);
-        const int64_t halfSpan = static_cast<int64_t>(spanFrames / 2);
         const int64_t center = static_cast<int64_t>(std::min(centerFrameIndex, totalFrames - 1));
 
         float prevX = 0.0f;
@@ -203,7 +187,7 @@ private:
         for (int px = 0; px < usableW; ++px) {
             const float frac = static_cast<float>(px) / static_cast<float>(std::max(1, usableW - 1));
             const int64_t offset = static_cast<int64_t>(std::lround((frac - 0.5f) * static_cast<float>(spanFrames)));
-            const int64_t frameIdx = center + halfSpan * 0 + offset;
+            const int64_t frameIdx = center + offset;
 
             float sampleVal = 0.0f;
             if (frameIdx >= 0 && static_cast<size_t>(frameIdx) < totalFrames) {
@@ -229,5 +213,109 @@ private:
     }
 };
 
+struct VisualizerContext {
+    FftAnalyzer analyzer;
+    FrameRenderer renderer;
+
+    VisualizerContext(const FftConfig& fftCfg, int width, int height, const VisualizerStyle& style)
+        : analyzer(fftCfg), renderer(width, height, fftCfg.barCount, style) {}
+};
+
 } // namespace fva
 
+extern "C" {
+
+JNIEXPORT jlong JNICALL
+Java_com_firevox_visualizer_NativeVisualizerBridge_nativeCreate(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jint width,
+    jint height,
+    jint fftSize,
+    jint barCount,
+    jint sampleRate,
+    jfloat smoothing
+) {
+    fva::FftConfig cfg;
+    cfg.fftSize = static_cast<size_t>(std::max(8, fftSize));
+    cfg.barCount = static_cast<size_t>(std::max(1, barCount));
+    cfg.sampleRate = std::max(8000, sampleRate);
+    cfg.minFreq = 30.0f;
+    cfg.maxFreq = 16000.0f;
+
+    fva::VisualizerStyle style;
+    style.smoothing = std::clamp(smoothing, 0.0f, 0.95f);
+
+    auto* ctx = new (std::nothrow) fva::VisualizerContext(cfg, width, height, style);
+    return reinterpret_cast<jlong>(ctx);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_firevox_visualizer_NativeVisualizerBridge_nativeRenderFrame(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jshortArray pcmArray,
+    jint channels,
+    jlong centerFrameIndex
+) {
+    auto* ctx = reinterpret_cast<fva::VisualizerContext*>(handle);
+    if (ctx == nullptr || pcmArray == nullptr || channels <= 0) {
+        return nullptr;
+    }
+
+    const jsize len = env->GetArrayLength(pcmArray);
+    if (len <= 0) {
+        return nullptr;
+    }
+
+    jshort* pcmPtr = env->GetShortArrayElements(pcmArray, nullptr);
+    if (pcmPtr == nullptr) {
+        return nullptr;
+    }
+
+    const auto* samples = reinterpret_cast<const int16_t*>(pcmPtr);
+    const size_t totalSamples = static_cast<size_t>(len);
+    const size_t safeCenter = static_cast<size_t>(std::max<jlong>(0, centerFrameIndex));
+
+    std::vector<float> bars = ctx->analyzer.computeBars(
+        samples,
+        totalSamples,
+        static_cast<int>(channels),
+        safeCenter
+    );
+
+    const uint8_t* rgbaData = ctx->renderer.renderFrame(
+        bars,
+        samples,
+        totalSamples,
+        static_cast<int>(channels),
+        safeCenter
+    );
+
+    const size_t outBytes = ctx->renderer.rgbaSizeBytes();
+    jbyteArray outArray = env->NewByteArray(static_cast<jsize>(outBytes));
+    if (outArray != nullptr && rgbaData != nullptr) {
+        env->SetByteArrayRegion(
+            outArray,
+            0,
+            static_cast<jsize>(outBytes),
+            reinterpret_cast<const jbyte*>(rgbaData)
+        );
+    }
+
+    env->ReleaseShortArrayElements(pcmArray, pcmPtr, JNI_ABORT);
+    return outArray;
+}
+
+JNIEXPORT void JNICALL
+Java_com_firevox_visualizer_NativeVisualizerBridge_nativeDestroy(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jlong handle
+) {
+    auto* ctx = reinterpret_cast<fva::VisualizerContext*>(handle);
+    delete ctx;
+}
+
+} // extern "C"
