@@ -1,5 +1,30 @@
-add_library(visualizer SHARED
+cmake_minimum_required(VERSION 3.22.1)
+project("firevox_visualizer")
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(
+    visualizer
+    SHARED
     main.cpp
     fva_fft.cpp
 )
-target_include_directories(visualizer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
+target_include_directories(
+    visualizer
+    PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+find_library(log-lib log)
+find_library(android-lib android)
+find_library(jnigraphics-lib jnigraphics)
+
+target_link_libraries(
+    visualizer
+    ${log-lib}
+    ${android-lib}
+    ${jnigraphics-lib}
+)
+
