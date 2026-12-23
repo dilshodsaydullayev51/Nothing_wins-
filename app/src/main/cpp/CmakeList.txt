@@ -1,0 +1,5 @@
+add_library(visualizer SHARED
+    main.cpp
+    fva_fft.cpp
+)
+target_include_directories(visualizer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
